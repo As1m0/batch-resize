@@ -54,3 +54,7 @@ Delete `/Applications/Batch Resize.app` and `~/Library/Services/Batch Resize Ima
 | `AppIcon.icon` | The icon, editable in Icon Composer |
 | `build.sh` | Tests, builds and installs (`./build.sh test` only runs the tests) |
 | `test/main.swift` | The tests |
+
+## License
+
+[MIT](LICENSE)
