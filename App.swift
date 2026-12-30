@@ -18,6 +18,8 @@ final class Model: ObservableObject {
     @Published var batch: [Planned]?
     @Published var results: [URL: String?] = [:]
 
+    private var lastLoad: Task<Void, Never>?
+
     var failures: Int { results.values.filter { $0 != nil }.count }
 
     init() {
@@ -30,12 +32,14 @@ final class Model: ObservableObject {
 
     /// Finder's right-click replaces the list; dropping or choosing adds to it.
     func load(_ urls: [URL], replacing: Bool = false) {
-        Task {
+        let previous = lastLoad
+        lastLoad = Task {
+            await previous?.value // one at a time, so a slow first part can't overwrite the next
             await running?.value
             loading = true
             let found = await Task.detached { urls.compactMap(Item.init) }.value
             loading = false
-            skipped = urls.count - found.count
+            skipped = (replacing ? 0 : skipped) + urls.count - found.count
             var seen = Set<URL>()
             items = ((replacing ? [] : items) + found).filter { seen.insert($0.url).inserted }
                 .sorted { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
@@ -59,7 +63,21 @@ final class Model: ObservableObject {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor let model = Model()
 
-    func application(_ app: NSApplication, open urls: [URL]) { model.load(urls, replacing: true) }
+    @MainActor private var lastSender: pid_t?, lastDelivery = Date.distantPast
+
+    /// One right-click can arrive as two deliveries: macOS sends files tagged as downloaded separately from the rest.
+    /// Both come from the same `open` process, so the second adds to the first instead of replacing it.
+    func application(_ app: NSApplication, open urls: [URL]) {
+        let sender = NSAppleEventManager.shared().currentAppleEvent?
+            .attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value
+        // Finder and the Dock keep the same number for every selection, so for running apps the timing has to decide.
+        let sameSelection = sender != nil && sender == lastSender
+            && (NSRunningApplication(processIdentifier: sender!) == nil || Date().timeIntervalSince(lastDelivery) < 3)
+        model.load(urls, replacing: !sameSelection)
+        lastSender = sender
+        lastDelivery = Date()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
 
     /// Closing or quitting mid-export lets the batch finish first.
@@ -195,12 +213,13 @@ struct ContentView: View {
     private func message(_ rows: [Planned], _ problem: String?) -> String {
         if let problem { return problem }
         let done = model.results.count, saved = done - model.failures
+        let skipped = model.skipped == 0 ? "" : "\(model.skipped) skipped (not readable images)"
         if model.running != nil { return "\(done) of \(rows.count)" }
         if model.batch != nil {
             return "\(saved) of \(rows.count) exported" + (model.failures > 0 ? ", \(model.failures) failed" : "")
+                + (skipped.isEmpty ? "" : ", " + skipped)
         }
         let count = rows.isEmpty ? "" : rows.count == 1 ? "1 image" : "\(rows.count) images"
-        let skipped = model.skipped == 0 ? "" : "\(model.skipped) skipped (not readable images)"
         return [count, skipped].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
